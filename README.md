@@ -47,6 +47,8 @@ $> export granularity=64
 $> export no_stalls=1
 ```
 
+Formal proofs of the RTL are in [`tests/formal`](tests/formal/README.md).
+
 #### Requirements
 To install the required Python packages, create a virtual environment. Make sure to first deactivate any existing virtual environment or conda/mamba environment. Then, create a new virtual environment and install the required packages:
 
