@@ -1,6 +1,10 @@
 # Formal verification of ITA
 
-These proofs check the RTL in `src/` with [FormalRNM](https://github.com/togulcan/FormalRNM). The RTL is not modified. The checkers are in `checks/`, and each `.tcl` file is a suite that states the verdict it expects for every property.
+These proofs check the RTL in `src/` with [FormalRNM](https://github.com/togulcan/FormalRNM). The RTL is not modified. Each `.tcl` file is a suite that states the verdict it expects for every property.
+
+- `props/` has the properties of one RTL module in each file, for example `ita_controller_props.sv`. A `bind` statement at the end of the file attaches them to the module.
+- `system/` has the tests that `bind` cannot express: several modules connected to each other, two versions of a memory next to each other, and modules whose ports are interfaces.
+- `models/` has simpler versions of some modules, see "Models".
 
 ## Running
 
@@ -13,7 +17,7 @@ $> ./tests/formal/run.sh -j 1 controller            # one suite
 $> ./tests/formal/streaming/run.sh                  # needs Verilator, see "Models"
 ```
 
-`run.sh` calls `setup.sh`, which fetches the dependencies into `deps/` at the revisions of `Bender.lock`. Logs go to `logs/`. The exit code is 0 if every verdict is the expected one. With 4 cores, all suites take about an hour; `softmax` is the slowest.
+`run.sh` calls `setup.sh`, which fetches the dependencies into `deps/` at the revisions of `Bender.lock`. Logs go to `logs/`. The exit code is 0 if every verdict is the expected one. With 4 cores, all suites take about 20 minutes.
 
 ## Suites
 
@@ -25,8 +29,10 @@ $> ./tests/formal/streaming/run.sh                  # needs Verilator, see "Mode
 | `serdiv` | Quotient and remainder with 8 bits; 65280 divided by every sum of the softmax with 20 bits; handshake |
 | `memory` | Latch-based register files, partial sum buffer, accumulator, weight buffer control |
 | `controller` | Order of the steps, tile counters, handshakes, flow control, `busy_o`, end of every layer |
-| `softmax` | Sum and maximum of a row, 8-bit quotients, no overflow of the FIFO, way of the results through dividers and buffers |
-| `ita` | Complete accelerator: no result is lost, latency, stable outputs, first results of a linear layer |
+| `softmax` | Sum and maximum of a row, 8-bit quotients, no overflow of the FIFO |
+| `softmax_one_tile`, `softmax_two_tiles` | Way of the sums and maxima through dividers and buffers to the right row |
+| `ita` | Complete accelerator: no result is lost, latency, stable outputs. The input rules of the modules, checked inside of the accelerator |
+| `linear_layer` | First results of a linear layer, from weights to output |
 | `hwpe` | Input, output, and bias buffers and the fence of the HWPE wrapper |
 | `mutants` | Changes the RTL in 18 places. Each time, a property must fail |
 
@@ -40,6 +46,8 @@ The helpers are in `common.tcl`:
 - `must_fail`: has a counterexample. These are the limitations below, and the mutants.
 
 A pass counts as a mismatch if the trigger of the property cannot occur (`VACUOUS`). A few triggers are out of reach at full size; there, the suite says so or a small array reaches them.
+
+The names start with `a_` (assertion), `l_` (lemma), `c_` (cover), `m_` (assumption), or `e_`. An `e_` property is what a module expects of its inputs. It is an assumption when the module is checked alone, and an assertion when the module is checked inside of the accelerator (`FV_INSIDE`, see `props/fv.svh`).
 
 A property that needs an invariant is proven in two steps. The lemmas (`l_...`) are proven first, and `USE_LEMMAS` then turns them into assumptions.
 
@@ -63,12 +71,13 @@ The `must_fail` checks document these. They fail as expected, so `run.sh` report
 
 - The configuration is stable while a layer runs, and each dimension has 1 to 15 tiles, as in the HWPE registers.
 - Input and bias are valid together, as in the testbenches.
-- Requantization shifts are at most 35. The GELU constants are those that PyITA can compute (`constants_ok` in `activation_checks.sv`).
+- Requantization shifts are at most 35. The GELU constants are those that PyITA can compute (`constants_ok` in `props/fv_gelu_pkg.sv`).
 
 ## What is not covered
 
+- `e_old_sum` of `ita_softmax`, the range of the sum that the buffer returns, is not checked inside of the accelerator.
 - `ita_hwpe_ctrl`, `ita_hwpe_streamer`, `ita_hwpe_engine`, and `ita_hwpe_top`.
-- Results of a complete layer. The `ita` suite follows the first result of a linear layer with one tile from weights to output; everything else is proven block by block.
+- Results of a complete layer. The `linear_layer` suite follows the first result of a linear layer with one tile from weights to output; everything else is proven block by block.
 - The softmax as a whole at full size. Its arithmetic and its flow control are proven at full size, but the way of the sums and maxima to the right row only for N = M = 4, a bounded number of cycles, and inputs without stalls. With two tiles, only one value of each group is arbitrary.
 - Timing, power, and unknown values (`x`): FormalRNM works with two values.
 

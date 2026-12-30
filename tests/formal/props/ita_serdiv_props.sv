@@ -2,24 +2,22 @@
 // Solderpad Hardware License, Version 0.51, see LICENSE for details.
 // SPDX-License-Identifier: SHL-0.51
 
+`include "fv.svh"
+
 // Serial divider. The softmax uses it as an unsigned divider with the dividend 65280.
-module fv_serdiv #(
-  parameter int WIDTH = 8,
+module ita_serdiv_props #(
+  parameter int WIDTH = 8, // of the divider, see the bind below
   parameter bit SOFTMAX = 0 // only the operands of the softmax
 ) (
   input logic clk_i, input logic rst_ni, input logic [WIDTH-1:0] op_a_i, input logic [WIDTH-1:0] op_b_i,
-  input logic [1:0] opcode_i, input logic in_vld_i, input logic flush_i, input logic out_rdy_i
+  input logic [1:0] opcode_i, input logic in_vld_i, input logic flush_i, input logic out_rdy_i,
+  input logic in_rdy_o, out_vld_o, input logic [WIDTH-1:0] res_o
 );
-  logic in_rdy_o, out_vld_o;
-  logic [WIDTH-1:0] res_o;
-  ita_serdiv #(.WIDTH(WIDTH)) dut (.*);
-
   default clocking @(posedge clk_i); endclocking
   default disable iff (!rst_ni);
   if (SOFTMAX) begin : g_softmax
-    m_operands: assume property (@(posedge clk_i)
-        op_a_i == ita_package::SoftmaxScalar && opcode_i == 0 && !flush_i &&
-        op_b_i < 2**ita_package::SoftmaxAccDataWidth);
+    `EXPECT(e_operands, @(posedge clk_i) op_a_i == ita_package::SoftmaxScalar && opcode_i == 0 && !flush_i &&
+                        op_b_i < 2**ita_package::SoftmaxAccDataWidth)
   end
 
   logic [WIDTH-1:0] a, b;
@@ -52,7 +50,7 @@ module fv_serdiv #(
     else        expected = op[1] ? (neg_a ? -ur : ur) : (neg_a ^ neg_b ? -uq : uq);
 
   a_idle_ready: assert property (!flush_i |-> in_rdy_o == !busy);
-  a_out_busy:   assert property (busy == (dut.state_q != dut.IDLE) && (out_vld_o -> busy));
+  a_out_busy:   assert property (busy == (ita_serdiv.state_q != ita_serdiv.IDLE) && (out_vld_o -> busy));
   a_exclusive:  assert property (!(in_rdy_o && out_vld_o));
   a_latency:    assert property (busy && cycles > WIDTH |-> out_vld_o || flush_i);
   a_out_stable: assert property (out_vld_o && !out_rdy_i && !flush_i |=>
@@ -85,3 +83,8 @@ module fv_serdiv #(
   c_result: cover property (out_vld_o && res_o == 3);
   c_slow:   cover property (out_vld_o && cycles == WIDTH);
 endmodule
+
+`ifndef PARAMS_ita_serdiv
+  `define PARAMS_ita_serdiv
+`endif
+bind ita_serdiv ita_serdiv_props #(.WIDTH(WIDTH) `PARAMS_ita_serdiv) props (.*);

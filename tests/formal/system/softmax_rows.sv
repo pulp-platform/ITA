@@ -2,115 +2,6 @@
 // Solderpad Hardware License, Version 0.51, see LICENSE for details.
 // SPDX-License-Identifier: SHL-0.51
 
-// Softmax against the integer model of PyITA (streamingPartialSoftmax in PyITA/softmax.py).
-// ---------------------------------------------------------------------------------------------
-// One pass through the pipeline of ita_softmax with arbitrary contents of its two buffers.
-module fv_softmax_step import ita_package::*; #(
-  parameter int MAX_GROUPS = 127 // groups of N values in a row
-) (
-  input logic clk_i, input logic rst_ni, input logic calc_en_i, input requant_oup_t requant_oup_i,
-  input requant_t old_max, input logic [SoftmaxAccDataWidth-1:0] old_sum, input logic [7:0] group,
-  input requant_t max_i // arbitrary, see m_max
-);
-  ctrl_t ctrl_i;
-  always_comb begin ctrl_i = '0; ctrl_i.tile_s = 32; end
-  counter_t soft_addr_div_o;
-  logic softmax_done_o, pop_softmax_fifo_o;
-  inp_t inp_stream_soft_o;
-  logic [SoftmaxAccDataWidth-1:0] div_inp_o, write_acc_data_o;
-  logic [NumDiv-1:0] div_valid_o, div_ready_o;
-  logic [1:0] read_acc_en_o, read_max_en_o;
-  logic [1:0][InputAddrWidth-1:0] read_acc_addr_o, read_max_addr_o;
-  logic write_acc_en_o, write_max_en_o;
-  logic [InputAddrWidth-1:0] write_acc_addr_o, write_max_addr_o;
-  requant_t prev_max_o, write_max_data_o;
-  requant_oup_t max_o;
-  requant_t [1:0] read_max_data_i;
-  logic [1:0][SoftmaxAccDataWidth-1:0] read_acc_data_i;
-
-  ita_softmax dut (
-    .step_i(QK), .calc_stream_soft_en_i(1'b0), .inp_i('0), .div_ready_i('0), .div_valid_i('0),
-    .div_oup_i('0), .*);
-
-  // The buffers answer one cycle after a read.
-  requant_t old_max_q;
-  logic [SoftmaxAccDataWidth-1:0] old_sum_q, old_sum_q2;
-  logic [7:0] group_q, group_q2, group_q3;
-  logic [3:1] calc_q;
-  requant_oup_t x_q;
-  assign read_max_data_i = {8'sd0, old_max_q};
-  assign read_acc_data_i = {SoftmaxAccDataWidth'(0), old_sum_q2};
-  always_ff @(posedge clk_i or negedge rst_ni)
-    if (!rst_ni) calc_q <= '0; else calc_q <= {calc_q[2:1], calc_en_i};
-  always_ff @(posedge clk_i) begin
-    old_max_q <= old_max; old_sum_q <= old_sum; old_sum_q2 <= old_sum_q;
-    group_q <= group; group_q2 <= group_q; group_q3 <= group_q2;
-    x_q <= requant_oup_i;
-  end
-
-  default clocking @(posedge clk_i); endclocking
-  default disable iff (!rst_ni);
-  m_group: assume property (group < MAX_GROUPS && 32'(old_sum) <= 256 * N * 32'(group) &&
-                            (group == 0) == (dut.tile_q1 == 0 && dut.count_q1 < M));
-  m_sum:   assume property (group != 0 |-> old_sum >= 256);
-  // Proven in fv_max_finder.
-  logic [N-1:0] is_max;
-  for (genvar i = 0; i < N; i++) begin : finder
-    assign is_max[i] = signed'(max_i) == signed'(max_o[i]);
-    m_upper: assume property (signed'(max_i) >= signed'(max_o[i]));
-  end
-  m_max: assume property (max_i >= prev_max_o && (max_i == prev_max_o || |is_max));
-
-  // Stage 1: the maximum so far, and the distance of each value from it.
-  wire first_q = group_q == 0;
-  int distance [N];
-  logic [N-1:0] shift_ok;
-  int old_distance;
-  assign old_distance = int'(max_i) - int'(old_max_q);
-  for (genvar i = 0; i < N; i++) begin : lane
-    assign distance[i] = int'(max_i) - int'(signed'(x_q[i]));
-    assign shift_ok[i] = 32'(dut.shift_d[i]) == distance[i];
-  end
-  a_control: assert property (dut.calc_en_q1 == calc_q[1] && dut.calc_en_q2 == calc_q[2] && dut.calc_en_q3 == calc_q[3]);
-  a_max_in:  assert property (calc_q[1] |-> max_o == x_q && prev_max_o == (first_q ? -8'sd128 : old_max_q));
-  a_shifts:  assert property (calc_q[1] |-> shift_ok == '1);
-  a_old_shift: assert property (calc_q[1] |-> 32'(dut.shift_sum_d) == (first_q ? 0 : old_distance));
-  // Stage 2: the maximum is stored, and 2**-distance is added for each value.
-  logic [31:0] sum;
-  logic [SoftmaxAccDataWidth-1:0] short_sum; // the same with the width of the design
-  logic [N-1:0] no_shift;
-  always_comb begin
-    sum       = 0;
-    short_sum = 0;
-    for (int i = 0; i < N; i++) begin
-      sum         += 32'(9'h100 >> dut.shift_q[i]);
-      short_sum   += 9'h100 >> dut.shift_q[i];
-      no_shift[i]  = dut.shift_q[i] == 0;
-    end
-    if (group_q2 != 0) begin
-      sum       += 32'(old_sum_q2 >> dut.shift_sum_q);
-      short_sum += old_sum_q2 >> dut.shift_sum_q;
-    end
-  end
-  a_first_group: assert property (calc_q[2] |-> (group_q2 == 0) == (dut.tile_q3 == 0 && dut.count_q3 < M));
-  a_write_max: assert property (calc_q[2] |-> write_max_en_o && write_max_data_o == $past(max_i));
-  a_sum:       assert property (dut.calc_en_q2 && (group_q2 == 0) == (dut.tile_q3 == 0 && dut.count_q3 < M) |->
-                                dut.exp_sum_d == short_sum);
-  // The largest value counts in full, so the sum is at least 256 and the quotient has 8 bits.
-  a_max_counts: assert property (calc_q[1] |=> |no_shift || (group_q2 != 0 && dut.shift_sum_q == 0));
-  a_sum_min:   assert property (calc_q[2] && (|no_shift || (group_q2 != 0 && dut.shift_sum_q == 0)) |-> dut.exp_sum_d >= 256);
-  a_sum_max:   assert property (calc_q[2] |-> sum <= 256 * N * (32'(group_q2) + 1));
-  a_sum_fits:  assert property (calc_q[2] |-> sum < 2**SoftmaxAccDataWidth);
-  // Stage 3: the sum goes to its buffer, or for the last group of a row to the divider.
-  wire dividers_ok = dut.div_write_q < NumDiv; // the index of the next divider
-  a_dividers: assert property (dividers_ok);
-  a_store: assert property (dut.calc_en_q3 && dividers_ok |-> dut.exp_sum_q == $past(dut.exp_sum_d) && dut.push_to_fifo != write_acc_en_o);
-  a_stored_sum: assert property (write_acc_en_o && dividers_ok |-> write_acc_data_o == dut.exp_sum_q);
-  a_divided_sum: assert property (dut.push_to_fifo |-> dut.data_to_fifo == dut.exp_sum_q);
-  c_smallest_sum: cover property (calc_q[2] && dut.exp_sum_d == 256);
-endmodule
-
-// ---------------------------------------------------------------------------------------------
 // The controller and the complete softmax, connected as in ita.sv, for one attention head.
 module fv_softmax import ita_package::*; #(
   parameter bit USE_LEMMAS = 0,
@@ -176,7 +67,7 @@ module fv_softmax import ita_package::*; #(
   function automatic logic is_first(pos_t p); return p.entry < M; endfunction
   function automatic logic is_last(pos_t p); return p.entry >= TILES_S * Entries - M; endfunction
 
-  // What the pipeline computed for the watched row. fv_softmax_step proves that each group adds the
+  // What the pipeline computed for the watched row. The properties of ita_softmax prove that each group adds the
   // right numbers, if the old maximum and sum are those of the same row.
   requant_t row_max;
   logic [SoftmaxAccDataWidth-1:0] row_sum;

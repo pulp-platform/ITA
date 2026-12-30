@@ -2,8 +2,10 @@
 // Solderpad Hardware License, Version 0.51, see LICENSE for details.
 // SPDX-License-Identifier: SHL-0.51
 
+`include "fv.svh"
+
 // Main state machine: order of the steps, tile counters, flow control.
-module fv_controller import ita_package::*; #(
+module ita_controller_props import ita_package::*; #(
   parameter bit USE_LEMMAS = 0,
   // The testbench and the HWPE wrapper offer input and bias together. The ports allow otherwise.
   parameter bit JOINT_BIAS = 1,
@@ -14,12 +16,10 @@ module fv_controller import ita_package::*; #(
 ) (
   input logic clk_i, input logic rst_ni, input ctrl_t ctrl_i, input logic inp_valid_i,
   input logic weight_valid_i, input logic bias_valid_i, input logic oup_valid_i, input logic oup_ready_i,
-  input logic pop_softmax_fifo_i, input counter_t soft_addr_div_i, input logic softmax_done_i
+  input logic pop_softmax_fifo_i, input counter_t soft_addr_div_i, input logic softmax_done_i,
+  input logic inp_ready_o, weight_ready_o, bias_ready_o, calc_en_o, first_inner_tile_o, last_inner_tile_o, busy_o,
+  input step_e step_o
 );
-  logic inp_ready_o, weight_ready_o, bias_ready_o, calc_en_o, first_inner_tile_o, last_inner_tile_o, busy_o;
-  step_e step_o;
-  ita_controller dut (.*);
-
   default clocking @(posedge clk_i); endclocking
   default disable iff (!rst_ni);
 
@@ -32,11 +32,11 @@ module fv_controller import ita_package::*; #(
   shape_t shape;
   int results, rows;
   assign shape = {ctrl_i.layer, ctrl_i.tile_s, ctrl_i.tile_e, ctrl_i.tile_p, ctrl_i.tile_f};
-  m_tiles: assume property (shape.s inside {[1:MAX_TILES]} && shape.e inside {[1:MAX_TILES]} &&
-                            shape.p inside {[1:MAX_TILES]} && shape.f inside {[1:MAX_TILES]});
-  m_shape_stable: assume property (step_o != Idle |-> $stable(shape));
+  `EXPECT(e_tiles, shape.s inside {[1:MAX_TILES]} && shape.e inside {[1:MAX_TILES]} &&
+                   shape.p inside {[1:MAX_TILES]} && shape.f inside {[1:MAX_TILES]})
+  `EXPECT(e_shape_stable, step_o != Idle |-> $stable(shape))
   if (JOINT_BIAS) begin : g_joint
-    m_bias: assume property (bias_valid_i == inp_valid_i);
+    `EXPECT(e_bias, bias_valid_i == inp_valid_i)
   end
   if (LAYER >= 0) begin : g_layer
     m_layer: assume property (shape.layer == layer_e'(LAYER));
@@ -52,15 +52,15 @@ module fv_controller import ita_package::*; #(
   // gives back only what it has received.
   logic calc_row;
   assign calc_row = calc_en_o && step_o == QK && last_inner_tile_o &&
-                    dut.tile_q == shape.s - 1 && dut.count_q >= Entries - M;
+                    ita_controller.tile_q == shape.s - 1 && ita_controller.count_q >= Entries - M;
   always_ff @(posedge clk_i or negedge rst_ni)
     if (!rst_ni) begin results <= 0; rows <= 0; end
     else begin
       results <= results + (calc_en_o && last_inner_tile_o) - (oup_valid_i && oup_ready_i);
       rows    <= rows + calc_row - pop_softmax_fifo_i;
     end
-  m_output: assume property (oup_valid_i |-> results > 0);
-  m_rows:   assume property (pop_softmax_fifo_i |-> rows > 0);
+  `EXPECT(e_output, oup_valid_i |-> results > 0)
+  `EXPECT(e_rows, pop_softmax_fifo_i |-> rows > 0)
 
   // -------------------------------------------------------------------------------------------
   // Specification of the loops
@@ -85,7 +85,7 @@ module fv_controller import ita_package::*; #(
     endcase
   endfunction
   // Rows of attention tiles: QK and AV alternate.
-  wire last_row = dut.softmax_tile_q == shape.s - 1;
+  wire last_row = ita_controller.softmax_tile_q == shape.s - 1;
   function automatic step_e next_step(step_e step);
     case (step)
       Q:  return K;
@@ -106,20 +106,20 @@ module fv_controller import ita_package::*; #(
     endcase
   endfunction
 
-  wire tile_end  = calc_en_o && dut.count_q == Entries - 1;
-  wire inner_end = tile_end && dut.inner_tile_q == inner_tiles(step_o) - 1;
-  wire step_end  = inner_end && dut.tile_q == outer_tiles(step_o) - 1;
+  wire tile_end  = calc_en_o && ita_controller.count_q == Entries - 1;
+  wire inner_end = tile_end && ita_controller.inner_tile_q == inner_tiles(step_o) - 1;
+  wire step_end  = inner_end && ita_controller.tile_q == outer_tiles(step_o) - 1;
 
   // -------------------------------------------------------------------------------------------
   // Lemmas about the registers
   // -------------------------------------------------------------------------------------------
-  wire range_ok = dut.step_q inside {Idle, Q, K, V, QK, AV, OW, F1, F2, MatMul} &&
-      (step_o == Idle ? dut.count_q == 0
-                      : dut.count_q < Entries && dut.inner_tile_q < inner_tiles(step_o) &&
-                        dut.tile_q < outer_tiles(step_o) && dut.softmax_tile_q < shape.s &&
+  wire range_ok = ita_controller.step_q inside {Idle, Q, K, V, QK, AV, OW, F1, F2, MatMul} &&
+      (step_o == Idle ? ita_controller.count_q == 0
+                      : ita_controller.count_q < Entries && ita_controller.inner_tile_q < inner_tiles(step_o) &&
+                        ita_controller.tile_q < outer_tiles(step_o) && ita_controller.softmax_tile_q < shape.s &&
                         step_in_layer(step_o) &&
-                        (step_o inside {QK, AV} || dut.softmax_tile_q == 0));
-  wire credits_ok = dut.ongoing_q == results && dut.ongoing_soft_q == rows &&
+                        (step_o inside {QK, AV} || ita_controller.softmax_tile_q == 0));
+  wire credits_ok = ita_controller.ongoing_q == results && ita_controller.ongoing_soft_q == rows &&
       results >= 0 && results <= FifoDepth && rows >= 0 && rows <= SoftFifoDepth;
   if (USE_LEMMAS) begin : lemma
     m_range:   assume property (@(posedge clk_i) range_ok);
@@ -145,17 +145,17 @@ module fv_controller import ita_package::*; #(
   // -------------------------------------------------------------------------------------------
   // Counters
   // -------------------------------------------------------------------------------------------
-  a_count:      assert property (calc_en_o |=> dut.count_q == ($past(tile_end) ? 0 : $past(dut.count_q) + 1));
-  a_count_hold: assert property (!calc_en_o |=> $stable(dut.count_q));
+  a_count:      assert property (calc_en_o |=> ita_controller.count_q == ($past(tile_end) ? 0 : $past(ita_controller.count_q) + 1));
+  a_count_hold: assert property (!calc_en_o |=> $stable(ita_controller.count_q));
   a_inner:      assert property (tile_end |=>
-      dut.inner_tile_q == ($past(inner_end) ? 0 : $past(dut.inner_tile_q) + 1));
-  a_inner_hold: assert property (step_o != Idle && !tile_end |=> $stable(dut.inner_tile_q));
-  a_outer:      assert property (inner_end |=> dut.tile_q == ($past(step_end) ? 0 : $past(dut.tile_q) + 1));
-  a_outer_hold: assert property (step_o != Idle && !inner_end |=> $stable(dut.tile_q));
+      ita_controller.inner_tile_q == ($past(inner_end) ? 0 : $past(ita_controller.inner_tile_q) + 1));
+  a_inner_hold: assert property (step_o != Idle && !tile_end |=> $stable(ita_controller.inner_tile_q));
+  a_outer:      assert property (inner_end |=> ita_controller.tile_q == ($past(step_end) ? 0 : $past(ita_controller.tile_q) + 1));
+  a_outer_hold: assert property (step_o != Idle && !inner_end |=> $stable(ita_controller.tile_q));
 
-  a_first_tile: assert property (first_inner_tile_o == (dut.inner_tile_q == 0));
+  a_first_tile: assert property (first_inner_tile_o == (ita_controller.inner_tile_q == 0));
   a_last_tile:  assert property (last_inner_tile_o ==
-                                 (step_o != Idle && dut.inner_tile_q == inner_tiles(step_o) - 1));
+                                 (step_o != Idle && ita_controller.inner_tile_q == inner_tiles(step_o) - 1));
   a_only_tile:  assert property (step_o != Idle && inner_tiles(step_o) == 1 |->
                                  first_inner_tile_o && last_inner_tile_o);
 
@@ -178,13 +178,13 @@ module fv_controller import ita_package::*; #(
   a_stop_output:     assert property (results == FifoDepth |-> !calc_en_o);
   a_stop_softmax:    assert property (rows == SoftFifoDepth |-> !calc_row);
   // The first pass over the attention rows waits for the quotient of each row.
-  a_wait_quotient: assert property (step_o == AV && calc_en_o && dut.tile_q == 0 && dut.inner_tile_q == 0 &&
-      dut.count_q < M && !dut.softmax_div_done_q |-> dut.count_q < soft_addr_div_i);
+  a_wait_quotient: assert property (step_o == AV && calc_en_o && ita_controller.tile_q == 0 && ita_controller.inner_tile_q == 0 &&
+      ita_controller.count_q < M && !ita_controller.softmax_div_done_q |-> ita_controller.count_q < soft_addr_div_i);
   // Nothing else stops the accelerator.
   a_progress: assert property (step_o != Idle && inp_valid_i && weight_valid_i && bias_valid_i &&
       results < FifoDepth && rows < SoftFifoDepth && step_o != AV |-> calc_en_o);
   a_progress_av: assert property (step_o == AV && inp_valid_i && weight_valid_i && bias_valid_i &&
-      results < FifoDepth && dut.softmax_div_done_q |-> calc_en_o);
+      results < FifoDepth && ita_controller.softmax_div_done_q |-> calc_en_o);
 
   // -------------------------------------------------------------------------------------------
   // Busy
@@ -207,3 +207,8 @@ module fv_controller import ita_package::*; #(
   c_output_full:      cover property (results == FifoDepth);
   c_softmax_full:     cover property (rows == SoftFifoDepth);
 endmodule
+
+`ifndef PARAMS_ita_controller
+  `define PARAMS_ita_controller
+`endif
+bind ita_controller ita_controller_props #(`PARAMS_ita_controller) props (.*);

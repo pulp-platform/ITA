@@ -6,7 +6,7 @@ set f [list $hwpe/hwpe_stream_package.sv $hwpe/hwpe_stream_interfaces.sv $hwpe/b
     $models/fv_regfile_ff.sv $models/hwpe_memories_as_ff.sv $rtl/ita_register_file_1w_1r_double_width_write.sv \
     $rtl/hwpe/ita_hwpe_package.sv $rtl/hwpe/ita_hwpe_input_buffer.sv $rtl/hwpe/ita_hwpe_output_buffer.sv \
     $rtl/hwpe/ita_hwpe_input_bias_buffer.sv $rtl/hwpe/ita_hwpe_input_bias_fence.sv $rtl/ita_controller.sv \
-    $checks/hwpe_checks.sv]
+    $system/hwpe_streams.sv]
 set rules {out_rules.g.a_valid_stays out_rules.g.a_data_stays}
 
 design fv_input_buffer $f

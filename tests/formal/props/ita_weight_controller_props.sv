@@ -2,16 +2,14 @@
 // Solderpad Hardware License, Version 0.51, see LICENSE for details.
 // SPDX-License-Identifier: SHL-0.51
 
-// Weight buffer control: two banks, one is filled while the other one is read.
-module fv_weight_controller import ita_package::*; #(parameter bit USE_LEMMAS = 0) (
-  input logic clk_i, input logic rst_ni, input logic inp_weight_valid_i, input inp_weight_t inp_weight_i,
-  input logic weight_ready_i
-);
-  logic inp_weight_ready_o, weight_valid_o, read_en_o, read_addr_o, write_en_o, write_addr_o;
-  write_data_t   write_data_o;
-  write_select_t write_select_o;
-  ita_weight_controller dut (.*);
+`include "fv.svh"
 
+// Weight buffer control: two banks, one is filled while the other one is read.
+module ita_weight_controller_props import ita_package::*; #(parameter bit USE_LEMMAS = 0) (
+  input logic clk_i, input logic rst_ni, input logic inp_weight_valid_i, input inp_weight_t inp_weight_i,
+  input logic weight_ready_i, inp_weight_ready_o, weight_valid_o, read_en_o, read_addr_o, write_en_o, write_addr_o,
+  input write_data_t write_data_o, input write_select_t write_select_o
+);
   default clocking @(posedge clk_i); endclocking
   default disable iff (!rst_ni);
 
@@ -37,9 +35,9 @@ module fv_weight_controller import ita_package::*; #(parameter bit USE_LEMMAS = 
     end
 
   wire state_ok = full <= 2 && uses < S && (fill_bank == use_bank) == (full != 1) &&
-      dut.next_q == beats && dut.weight_cnt_q == uses && dut.write_addr_q == fill_bank &&
-      dut.read_addr_q == use_bank && $countones(dut.status_q) == full &&
-      (full == 1 -> dut.status_q[use_bank]);
+      ita_weight_controller.next_q == beats && ita_weight_controller.weight_cnt_q == uses && ita_weight_controller.write_addr_q == fill_bank &&
+      ita_weight_controller.read_addr_q == use_bank && $countones(ita_weight_controller.status_q) == full &&
+      (full == 1 -> ita_weight_controller.status_q[use_bank]);
   if (USE_LEMMAS) begin : lemma
     m_state: assume property (@(posedge clk_i) state_ok);
   end else begin : lemma
@@ -69,3 +67,8 @@ module fv_weight_controller import ita_package::*; #(parameter bit USE_LEMMAS = 
   c_both_full: cover property (full == 2);
   c_released:  cover property (released);
 endmodule
+
+`ifndef PARAMS_ita_weight_controller
+  `define PARAMS_ita_weight_controller
+`endif
+bind ita_weight_controller ita_weight_controller_props #(`PARAMS_ita_weight_controller) props (.*);

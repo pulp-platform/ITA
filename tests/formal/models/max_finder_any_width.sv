@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: SHL-0.51
 
 // The maximum for any N. The tree in ita_max_finder.sv works only for N = 16; for that size,
-// fv_max_finder in leaf_checks.sv proves the same function. Proofs about control use small arrays.
+// ita_max_finder_props.sv proves the same function. Proofs about control use small arrays.
 module ita_max_finder import ita_package::*; (
   input  logic         clk_i,
   input  logic         rst_ni,

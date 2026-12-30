@@ -8,7 +8,8 @@
 set ::here   [file dirname [file normalize [info script]]]
 set ::rtl    [file normalize $::here/../../src]
 set ::deps   [expr {[info exists ::env(ITA_FORMAL_DEPS)] ? $::env(ITA_FORMAL_DEPS) : "$::here/deps"}]
-set ::checks $::here/checks
+set ::system $::here/system
+set ::props  $::here/props
 set ::models $::here/models
 set ::cc     $::deps/common_cells/src
 set ::tc     $::deps/tech_cells_generic/src
@@ -22,23 +23,47 @@ set ::small {ITA_N=4 ITA_M=4 ITA_S=4 ITA_P=4 ITA_E=4 ITA_H=2}
 set ::wrong {}
 set ::total 0
 set ::copies {}
+set ::scope {}
 
-# Elaborates `top` from `files`. Options: -defines {A=1 B}, -params {P=1}, -multiclock 1
+# Elaborates `top` from `files`. Options: -defines {A=1 B}, -params {P=1}, -multiclock 1, and
+# -any_start 1, which lets the registers start with any values instead of those after a reset.
 proc design {top files args} {
-    array set opt {-defines {} -params {} -multiclock 0}
+    array set opt {-defines {} -params {} -multiclock 0 -any_start 0}
     array set opt $args
     reset
     set_jobs 1
+    set_auto_async_reset [expr {!$opt(-any_start)}]
     set_multiclock $opt(-multiclock)
-    set cmd [list read_sv]
+    set cmd [list read_sv -incdir $::here/props]
     foreach d $opt(-defines) { lappend cmd -define $d }
     eval $cmd [list $::cc/cf_math_pkg.sv $::rtl/ita_package.sv] $files
     set cmd [list elaborate -top $top]
     foreach p $opt(-params) { lappend cmd -param $p }
     eval $cmd
+    set ::scope {}
     set ::design $top
     foreach o {-defines -params} { if {$opt($o) ne {}} { append ::design " \[$opt($o)\]" } }
     puts "\n=== $::design ==="
+}
+
+# The properties of an RTL module, which their file binds to it.
+proc props {module} { return $::here/props/${module}_props.sv }
+
+# Checks the module `top` with its bound properties. Same options as `design`, but -params are
+# parameters of the properties; -top_params are those of the module.
+proc bound {top files args} {
+    array set opt {-defines {} -params {} -top_params {} -any_start 0}
+    array set opt $args
+    set params {}
+    foreach p $opt(-params) { regexp {^(.*?)=(.*)$} $p -> name value; lappend params ".${name}($value)" }
+    set defines $opt(-defines)
+    # ita_serdiv_props.sv already passes one parameter.
+    if {$params ne {}} { lappend defines "PARAMS_$top=[expr {$top eq "ita_serdiv" ? "," : ""}][join $params ,]" }
+    design $top [concat $files [list [props $top]]] -defines $defines -params $opt(-top_params) \
+        -any_start $opt(-any_start)
+    set ::scope props.
+    set ::design $top
+    foreach o {-defines -params -top_params} { if {$opt($o) ne {}} { append ::design " \[$opt($o)\]" } }
 }
 
 # A copy of `file` without the lines between "pragma translate_off" and "pragma translate_on",
@@ -82,10 +107,12 @@ proc each {n args} {
     return $props
 }
 
-# `reach` is a depth within which the trigger of an implication must occur, or 0 for no such check.
+# The names of bound properties need no "props." in front. A name that starts with "/" is taken as it
+# is. `reach` is a depth within which the trigger of an implication must occur, or 0 for no such check.
 proc verdict {expected props depth engine timeout reach} {
     foreach p $props {
         incr ::total
+        set p [expr {[string match /* $p] ? [string range $p 1 end] : "$::scope$p"}]
         set start [clock milliseconds]
         if {[catch {prove -engine $engine -depth $depth -property $p -timeout $timeout -no_vacuity} got]} {
             set got "ERROR: $got"
